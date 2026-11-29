@@ -40,10 +40,14 @@ Deploy scripts (broadcasting requires the operator's own key at run time — nev
 - BSC mainnet (registry wired to the real Agent ID contract): `script/DeployMainnet.s.sol`
 
 ## Frontend
-Static Vite + React + wagmi/viem site in `web/` — three pages (Home & Registration with a mandatory transaction preview before signing, My Dashboard, Developers). Testnet mode is fully wired to the deployed contracts below, including a Mock Agent ID mint for testing; mainnet mode shows the real Agent ID contract and unlocks when the mainnet registry is deployed. See `web/README.md`.
+Static Vite + React + wagmi/viem site in `web/` — three pages (Home & Registration with a mandatory transaction preview before signing, My Dashboard, Developers). Both modes are fully wired to the deployed contracts below; testnet mode additionally offers a Mock Agent ID mint for testing. Live at https://agentshield-three-blush.vercel.app. See `web/README.md`.
+
+## Deployments
+- **BNB Chain mainnet (live 2026-11-29):** AgentShieldRegistry `0x2617d1ABD0Bf818c3d6B10e83eb2de26Cacb3A46`, wired to the official SPACE ID Agent ID contract `0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F`. Deployed by the owner from the flattened source in `deploy/` (solc 0.8.24, optimizer 200 runs). Source verified on Sourcify with **exact_match** (creation + runtime). Details: `DEPLOY-MAINNET.md`.
+- **BSC testnet:** MockAgentID `0x00dC11c02780d8309aBc807a06828D3d0dB08268`, registry `0x98E48DAFdce825B7835939A59035e0C81aE7b7D9`; on-chain smoke test passed (Shield Score 88); both contracts Sourcify exact_match. Details: `DEPLOY-TESTNET.md`.
 
 ## Status
-Spec v2.1 · D0 verification complete · contracts compile, 21/21 tests pass · **deployed on BSC testnet** (MockAgentID `0x00dC11c02780d8309aBc807a06828D3d0dB08268`, registry `0x98E48DAFdce825B7835939A59035e0C81aE7b7D9`; on-chain smoke test passed, Shield Score 88) · frontend builds and previews cleanly · mainnet deploy planned 2026-11-29.
+Spec v2.1 · D0 verification complete · contracts compile, 21/21 tests pass · **live on BNB Chain mainnet** (see Deployments) · frontend live on Vercel with both networks wired.
 
 ## License
 MIT

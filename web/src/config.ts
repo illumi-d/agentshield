@@ -28,7 +28,7 @@ export const NETWORKS: Record<NetworkKey, NetworkConfig> = {
     key: "mainnet",
     label: "BNB Chain (Mainnet)",
     chain: bsc,
-    registry: null, // mainnet deploy planned 2026-11-29 — see project spec
+    registry: "0x2617d1ABD0Bf818c3d6B10e83eb2de26Cacb3A46", // deployed 2026-11-29, Sourcify exact_match
     agentId: "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F",
     agentIdIsMock: false,
     explorer: "https://bscscan.com",
