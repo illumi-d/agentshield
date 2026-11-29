@@ -8,6 +8,8 @@ export interface NetworkConfig {
   chain: Chain;
   /** AgentShieldRegistry address; null until deployed on that network. */
   registry: `0x${string}` | null;
+  /** Block the registry was deployed in — the Shield Board scans PolicySet events from here. */
+  deployBlock: bigint;
   /** Agent ID contract: the MockAgentID on testnet, the real SPACE ID Agent ID on mainnet. */
   agentId: `0x${string}`;
   agentIdIsMock: boolean;
@@ -20,6 +22,7 @@ export const NETWORKS: Record<NetworkKey, NetworkConfig> = {
     label: "BSC Testnet",
     chain: bscTestnet,
     registry: "0x98E48DAFdce825B7835939A59035e0C81aE7b7D9",
+    deployBlock: 143882513n,
     agentId: "0x00dC11c02780d8309aBc807a06828D3d0dB08268",
     agentIdIsMock: true,
     explorer: "https://testnet.bscscan.com",
@@ -29,6 +32,7 @@ export const NETWORKS: Record<NetworkKey, NetworkConfig> = {
     label: "BNB Chain (Mainnet)",
     chain: bsc,
     registry: "0x2617d1ABD0Bf818c3d6B10e83eb2de26Cacb3A46", // deployed 2026-11-29, Sourcify exact_match
+    deployBlock: 136391754n,
     agentId: "0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F",
     agentIdIsMock: false,
     explorer: "https://bscscan.com",

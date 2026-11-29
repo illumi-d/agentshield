@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useAccount,
   useConnect,
   useDisconnect,
+  usePublicClient,
   useReadContract,
   useSwitchChain,
   useWaitForTransactionReceipt,
   useWriteContract,
 } from "wagmi";
-import { formatEther, keccak256, parseEther, stringToHex } from "viem";
+import { formatEther, keccak256, parseAbiItem, parseEther, stringToHex } from "viem";
 import { FLAG_DEFS, NETWORKS, TIER_NAMES, type NetworkKey } from "./config";
 import { AGENT_ID_ABI, REGISTRY_ABI } from "./abi";
 
@@ -18,6 +19,21 @@ const fmtDate = (ts?: bigint) =>
   !ts || ts === 0n ? "—" : new Date(Number(ts) * 1000).toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" });
 /** Agent ID tokenId derivation, proven on-chain: uint256(keccak256(name)). */
 const tokenIdOf = (name: string) => BigInt(keccak256(stringToHex(name.trim().toLowerCase())));
+
+const TOKEN_URI_ABI = [
+  { type: "function", name: "tokenURI", stateMutability: "view", inputs: [{ name: "tokenId", type: "uint256" }], outputs: [{ type: "string" }] },
+] as const;
+
+/** SPACE ID metadata URL looks like …/metadata/<name>.json — recover the display name. */
+const nameFromTokenUri = (uri?: string | null): string | null => {
+  if (!uri) return null;
+  const m = uri.match(/\/metadata\/([^/]+)\.json/i);
+  return m ? `${decodeURIComponent(m[1])}.ai` : null;
+};
+
+const POLICY_SET_EVENT = parseAbiItem(
+  "event PolicySet(address indexed user, uint256 indexed agentTokenId, uint8 flags, uint256 maxTxValueWei)",
+);
 
 type Policy = {
   agentTokenId: bigint;
@@ -190,6 +206,224 @@ Rules: the registry calls are value-0 and need no token approvals. Show me a pre
         Angka 7 pada setPolicy berarti ketiga aturan keamanan aktif; batas nilai contoh 0,1 BNB — sesuaikan dengan
         kebijakanmu. Check-in bisa diulang maksimal 1× per 20 jam untuk menjaga streak.
       </p>
+    </div>
+  );
+}
+
+// ── Shield Board ───────────────────────────────────────────────────────────
+// Public board of everyone who registered a policy. Registrants are found by
+// scanning PolicySet events from the registry's deploy block; all displayed
+// data is read back from the contract. This is a board of *registrants'* own
+// public declarations — not a name→wallet lookup (which the rules forbid and
+// this site deliberately does not offer).
+type BoardRow = {
+  user: `0x${string}`;
+  name: string | null;
+  score: number;
+  tier: number;
+  streak: number;
+  checkIns: number;
+  active: boolean;
+  lastCheckInAt: bigint;
+};
+
+function BoardPage(props: { net: (typeof NETWORKS)[NetworkKey] }) {
+  const { net } = props;
+  const client = usePublicClient({ chainId: net.chain.id });
+  const [rows, setRows] = useState<BoardRow[] | null>(null);
+  const [err, setErr] = useState("");
+  const [scanNote, setScanNote] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (!net.registry || !client) return;
+      try {
+        const latest = await client.getBlockNumber();
+        const cacheKey = `board:${net.registry}`;
+        let users: string[] = [];
+        let from = net.deployBlock;
+        try {
+          const c = JSON.parse(sessionStorage.getItem(cacheKey) || "null") as { to: string; users: string[] } | null;
+          if (c && BigInt(c.to) < latest) { users = c.users; from = BigInt(c.to) + 1n; }
+        } catch { /* fresh scan */ }
+        const seen = new Set(users.map((u) => u.toLowerCase()));
+        // Adaptive scan: public RPCs cap eth_getLogs ranges differently, so a
+        // range that errors is split in half and retried until it succeeds.
+        const fetchLogs = async (a: bigint, b: bigint): Promise<void> => {
+          if (cancelled || a > b) return;
+          try {
+            const logs = await client.getLogs({ address: net.registry!, event: POLICY_SET_EVENT, fromBlock: a, toBlock: b });
+            for (const l of logs) {
+              const u = (l.args as { user?: string }).user;
+              if (u && !seen.has(u.toLowerCase())) { seen.add(u.toLowerCase()); users.push(u); }
+            }
+            setScanNote(`Memindai event pendaftaran… blok ${b.toString()} / ${latest.toString()}`);
+          } catch (e) {
+            if (a === b) throw e;
+            const mid = (a + b) / 2n;
+            await fetchLogs(a, mid);
+            await fetchLogs(mid + 1n, b);
+          }
+        };
+        await fetchLogs(from, latest);
+        if (cancelled) return;
+        try { sessionStorage.setItem(cacheKey, JSON.stringify({ to: latest.toString(), users })); } catch { /* ignore */ }
+        const details = await Promise.all(
+          users.slice(-200).map(async (u) => {
+            const user = u as `0x${string}`;
+            const [policy, score, tier, active] = await Promise.all([
+              client.readContract({ address: net.registry!, abi: REGISTRY_ABI, functionName: "getPolicy", args: [user] }) as Promise<Policy>,
+              client.readContract({ address: net.registry!, abi: REGISTRY_ABI, functionName: "shieldScore", args: [user] }) as Promise<bigint>,
+              client.readContract({ address: net.registry!, abi: REGISTRY_ABI, functionName: "badgeTier", args: [user] }) as Promise<number>,
+              client.readContract({ address: net.registry!, abi: REGISTRY_ABI, functionName: "isActive", args: [user] }) as Promise<boolean>,
+            ]);
+            let name: string | null = null;
+            try {
+              const uri = await client.readContract({ address: net.agentId, abi: TOKEN_URI_ABI, functionName: "tokenURI", args: [policy.agentTokenId] });
+              name = nameFromTokenUri(uri as string);
+            } catch { /* mock / no metadata — address fallback */ }
+            return { user, name, score: Number(score), tier: Number(tier), streak: policy.currentStreak, checkIns: policy.totalCheckIns, active, lastCheckInAt: policy.lastCheckInAt } as BoardRow;
+          }),
+        );
+        if (!cancelled) { setRows(details.sort((a, b) => b.score - a.score)); setScanNote(""); }
+      } catch (e) {
+        if (!cancelled) setErr(e instanceof Error ? e.message.slice(0, 160) : "Gagal memuat papan.");
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [net.key]);
+
+  if (!net.registry) return <div className="card"><h2>Shield Board</h2><p className="muted">Registry belum deploy di jaringan ini.</p></div>;
+  const count = rows?.length ?? 0;
+  return (
+    <>
+      <section className="hero">
+        <h1>Shield Board</h1>
+        <p>Papan publik para pemilik Agent ID yang sudah mendaftarkan kebijakan keamanannya di AgentShield — semua data dibaca langsung dari kontrak di {net.label}.</p>
+      </section>
+      {net.key === "mainnet" && rows && (
+        <div className="card">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <strong>Menuju syarat Innovation Award: {count} / 30 Agent ID berinteraksi</strong>
+            <span className="muted small">deadline 9 Des 2026, 15:00 WIB</span>
+          </div>
+          <div className="progress"><div style={{ width: `${Math.min(100, (count / 30) * 100)}%` }} /></div>
+        </div>
+      )}
+      <div className="card">
+        {err && <p className="bad">Gagal memuat papan: {err}</p>}
+        {!rows && !err && <p className="muted">{scanNote || "Memuat papan…"}</p>}
+        {rows && rows.length === 0 && <p className="muted">Belum ada pendaftar di jaringan ini.</p>}
+        {rows && rows.length > 0 && (
+          <table className="board">
+            <thead>
+              <tr><th>#</th><th>Agent ID</th><th>Shield Score</th><th>Badge</th><th>Streak</th><th>Check-in</th><th>Status</th></tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={r.user}>
+                  <td>{i + 1}</td>
+                  <td>
+                    {r.name ? <strong>{r.name}</strong> : <span className="addr">{short(r.user)}</span>}
+                    <br /><span className="addr muted">{short(r.user)}</span>
+                  </td>
+                  <td><strong>{r.score}</strong></td>
+                  <td><span className="badge">{TIER_NAMES[r.tier] ?? "Member"}</span></td>
+                  <td>{r.streak} hari</td>
+                  <td>{r.checkIns}× · terakhir {fmtDate(r.lastCheckInAt)}</td>
+                  <td>{r.active ? <span className="ok">Aktif ✓</span> : <span className="muted">Tidak aktif</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </>
+  );
+}
+
+// ── Score card (shareable PNG) ─────────────────────────────────────────────
+function ScoreCard(props: {
+  net: (typeof NETWORKS)[NetworkKey];
+  policy: Policy;
+  score?: bigint;
+  tier?: number;
+  active?: boolean;
+}) {
+  const { net, policy } = props;
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [manualName, setManualName] = useState("");
+  const uri = useReadContract({
+    address: net.agentId, abi: TOKEN_URI_ABI, functionName: "tokenURI",
+    args: [policy.agentTokenId], chainId: net.chain.id,
+  });
+  const autoName = nameFromTokenUri(uri.data as string | undefined);
+  const name = manualName.trim() ? `${manualName.trim().replace(/\.ai$/i, "")}.ai` : autoName ?? "agent";
+  const score = props.score !== undefined ? Number(props.score) : null;
+  const tierName = TIER_NAMES[props.tier ?? 1] ?? "Member";
+
+  useEffect(() => {
+    const cv = canvasRef.current;
+    if (!cv || score === null) return;
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    const W = 1200, H = 630;
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, "#0b0e14"); g.addColorStop(1, "#1a2033");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "#f0b90b"; ctx.lineWidth = 4;
+    ctx.strokeRect(26, 26, W - 52, H - 52);
+    ctx.fillStyle = "#f0b90b"; ctx.font = "800 40px 'Segoe UI', sans-serif";
+    ctx.fillText("AGENTSHIELD", 70, 105);
+    ctx.fillStyle = "#97a1b6"; ctx.font = "600 25px 'Segoe UI', sans-serif";
+    ctx.fillText("SHIELD SCORE CARD — BNB CHAIN", 70, 148);
+    ctx.fillStyle = "#e8ecf4"; ctx.font = "800 66px 'Segoe UI', sans-serif";
+    ctx.fillText(name.length > 26 ? name.slice(0, 25) + "…" : name, 70, 245);
+    ctx.fillStyle = "#97a1b6"; ctx.font = "600 27px 'Segoe UI', sans-serif";
+    ctx.fillText("SHIELD SCORE", 70, 330);
+    ctx.fillStyle = "#f0b90b"; ctx.font = "800 190px 'Segoe UI', sans-serif";
+    ctx.fillText(String(score), 66, 505);
+    ctx.fillStyle = "#97a1b6"; ctx.font = "700 44px 'Segoe UI', sans-serif";
+    ctx.fillText("/ 100", 66 + ctx.measureText(String(score)).width + 155, 505);
+    ctx.fillStyle = "#e8ecf4"; ctx.font = "700 34px 'Segoe UI', sans-serif";
+    const facts = `Badge ${tierName}  ·  Streak ${policy.currentStreak} hari  ·  ${policy.totalCheckIns} check-in  ·  ${props.active ? "Aktif" : "Tidak aktif"}`;
+    ctx.fillText(facts, 70, 572);
+    ctx.fillStyle = "#97a1b6"; ctx.font = "24px 'Segoe UI', sans-serif";
+    ctx.fillText("agentshield-three-blush.vercel.app — kebijakan keamanan agent, tercatat on-chain", 700, 105);
+  }, [name, score, tierName, policy.currentStreak, policy.totalCheckIns, props.active]);
+
+  const shareText = `My agent's Shield Score is ${score ?? "…"} 🛡️ — its safety policy is registered on-chain on AgentShield, the security registry for Agent ID holders. Streak ${policy.currentStreak} days and counting.\n\nRegister your Agent ID: https://agentshield-three-blush.vercel.app\n#BinanceWalletHackathon #AgenticWallet`;
+
+  return (
+    <div className="card">
+      <h2>Kartu skor — bagikan pencapaian agent-mu</h2>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Nama pada kartu diambil otomatis dari metadata Agent ID-mu{autoName ? <> (<strong>{autoName}</strong>)</> : ""}. Bila kosong/salah, isi manual:
+      </p>
+      <input type="text" placeholder="cth. monkeyy" value={manualName} onChange={(e) => setManualName(e.target.value)} style={{ maxWidth: 280, marginBottom: 12 }} />
+      <canvas ref={canvasRef} width={1200} height={630} className="scorecard" />
+      <div className="row" style={{ marginTop: 12 }}>
+        <button
+          className="primary"
+          onClick={() => {
+            canvasRef.current?.toBlob((b) => {
+              if (!b) return;
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(b);
+              a.download = `agentshield-score-${name.replace(".ai", "")}.png`;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+            });
+          }}
+        >
+          Unduh PNG
+        </button>
+        <button onClick={() => window.open(`https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}`, "_blank", "noreferrer")}>
+          Bagikan ke X
+        </button>
+      </div>
     </div>
   );
 }
@@ -405,6 +639,8 @@ function DashboardPage(props: { net: (typeof NETWORKS)[NetworkKey]; goHome: () =
         </div>
       </div>
 
+      <ScoreCard net={net} policy={policy} score={score.data as bigint | undefined} tier={Number(tier.data ?? 0)} active={!!active.data} />
+
       <div className="card">
         <h2>Kebijakan saya</h2>
         <p className="small muted">Agent ID tokenId: <span className="addr">{policy.agentTokenId.toString()}</span></p>
@@ -505,7 +741,7 @@ function checkIn()
 }
 
 // ── root ───────────────────────────────────────────────────────────────────
-type Page = "home" | "dashboard" | "developers";
+type Page = "home" | "dashboard" | "board" | "developers";
 
 export default function App() {
   const [page, setPage] = useState<Page>("home");
@@ -534,11 +770,13 @@ export default function App() {
       <nav className="tabs">
         <button className={page === "home" ? "active" : ""} onClick={() => setPage("home")}>Beranda & Registrasi</button>
         <button className={page === "dashboard" ? "active" : ""} onClick={() => setPage("dashboard")}>Dashboard Saya</button>
+        <button className={page === "board" ? "active" : ""} onClick={() => setPage("board")}>Shield Board</button>
         <button className={page === "developers" ? "active" : ""} onClick={() => setPage("developers")}>Developer</button>
       </nav>
 
       {page === "home" && <HomePage net={net} goDashboard={() => setPage("dashboard")} />}
       {page === "dashboard" && <DashboardPage net={net} goHome={() => setPage("home")} />}
+      {page === "board" && <BoardPage net={net} />}
       {page === "developers" && <DevelopersPage net={net} />}
 
       <footer>
