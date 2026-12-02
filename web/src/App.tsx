@@ -429,6 +429,27 @@ function ScoreCard(props: {
 }
 
 // ── pages ──────────────────────────────────────────────────────────────────
+function PartnersCard() {
+  return (
+    <div className="card">
+      <h2>Partner ekosistem</h2>
+      <p className="muted">
+        Proyek sesama peserta Binance Agent ID Hackathon yang pemegangnya saling mendaftar lintas
+        registri — setiap kemitraan di sini dapat diverifikasi on-chain dari kedua arah.
+      </p>
+      <p style={{ marginBottom: 4 }}>
+        <strong>SYMPHONY</strong> — <a href="https://symphony-opus.pages.dev" target="_blank" rel="noreferrer">symphony-opus.pages.dev</a>
+      </p>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Registry Prelude untuk pemegang Agent ID (registrasi gratis, kursi soulbound). monkeyy.ai —
+        pendaftar pertama AgentShield — memegang kursi Prelude di SYMPHONY, dan pemegang Agent ID
+        dari kedua proyek diundang saling mendaftar: kebijakan keamanan di AgentShield, kursi
+        Prelude di SYMPHONY.
+      </p>
+    </div>
+  );
+}
+
 function HomePage(props: { net: (typeof NETWORKS)[NetworkKey]; goDashboard: () => void }) {
   const { net } = props;
   const { address, isConnected, chainId } = useAccount();
@@ -560,6 +581,8 @@ function HomePage(props: { net: (typeof NETWORKS)[NetworkKey]; goDashboard: () =
           <p className="muted">Kontrak registry <strong>tidak menampung dana</strong> dan tidak punya fungsi transfer/withdraw. Situs ini tidak pernah meminta approval token, tidak mengumpulkan seed phrase / private key / kode pairing, dan setiap transaksi selalu kamu konfirmasi sendiri di wallet-mu. Izin owner kontrak hanya satu: menjeda pendaftaran baru — diungkap terbuka di halaman Developer.</p>
         </div>
       </div>
+
+      {net.registry && <PartnersCard />}
     </>
   );
 }
