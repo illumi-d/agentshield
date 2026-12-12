@@ -1,4 +1,4 @@
-import { createConfig, http } from "wagmi";
+import { createConfig, fallback, http } from "wagmi";
 import { bsc, bscTestnet } from "wagmi/chains";
 import { injected, walletConnect } from "wagmi/connectors";
 
@@ -32,6 +32,14 @@ export const wagmiConfig = createConfig({
   ],
   transports: {
     [bscTestnet.id]: http("https://bsc-testnet-rpc.publicnode.com"),
-    [bsc.id]: http("https://bsc-dataseed.binance.org"),
+    // bsc-dataseed rejects the Shield Board's eth_getLogs scan (-32005), so
+    // mainnet reads go through publicnode first with dataseed mirrors as
+    // fallbacks; a single dead/rate-limited endpoint no longer blanks the board.
+    [bsc.id]: fallback([
+      http("https://bsc-rpc.publicnode.com"),
+      http("https://bsc-dataseed1.defibit.io"),
+      http("https://bsc-dataseed1.ninicoin.io"),
+      http("https://bsc-dataseed.binance.org"),
+    ]),
   },
 });

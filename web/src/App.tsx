@@ -240,17 +240,44 @@ function BoardPage(props: { net: (typeof NETWORKS)[NetworkKey] }) {
       if (!net.registry || !client) return;
       try {
         const latest = await client.getBlockNumber();
-        const cacheKey = `board:${net.registry}`;
-        let users: string[] = [];
-        let from = net.deployBlock;
-        try {
-          const c = JSON.parse(sessionStorage.getItem(cacheKey) || "null") as { to: string; users: string[] } | null;
-          if (c && BigInt(c.to) < latest) { users = c.users; from = BigInt(c.to) + 1n; }
-        } catch { /* fresh scan */ }
+        // v2: v1 caches may hold an empty user list from when the public RPC
+        // silently returned zero historical logs; never resume from those.
+        const cacheKey = `board:v2:${net.registry}`;
+        // Known registrants, verified on-chain (isRegistered) 12 Dec 2026.
+        // Free BSC RPCs no longer serve historical eth_getLogs reliably
+        // (publicnode returns empty success for old ranges), so the board
+        // seeds from this list and only scans recent blocks for newcomers.
+        // Every row's score/streak is still read live from the contract.
+        const SEED: Record<string, string[]> = {
+          mainnet: [
+            "0x8C9d96418f458Ed1B58FC186c58223BBC766E4a5", // monkeyy.ai
+            "0x93fabef80e9b4083935d4ae7bb8fa3a51ef33cd8", // doninfd
+            "0xF1A3D84BFB36D8fe3F3C6460147161133Cc6cD62", // giuseppino
+            "0xbf95BB6Cf94D7CAc51de6C5F14E6fE30D5aa7910", // getgua
+            "0x0ddc5cfbc1473e86c6342964146e1de7cfe0972e", // zeex.ai
+            "0x5813d7d0bd1f16aea5c98491cc9d33a9915a7b1f", // irwan13.ai
+            "0x2d8b67e85c48a7db98059ce1daa255a298773ba1", // saihabi.ai
+            "0x34a56a171bd49a9219bfa3125f696054c949828f", // canskuy.ai
+            "0x1288fe2042a0d7095ee5825264840c79dab78f04", // shado.ai
+          ],
+        };
+        const users: string[] = [...(SEED[net.key] ?? [])];
         const seen = new Set(users.map((u) => u.toLowerCase()));
-        // Adaptive scan: public RPCs cap eth_getLogs ranges differently, so a
-        // range that errors is split in half and retried until it succeeds.
-        const fetchLogs = async (a: bigint, b: bigint): Promise<void> => {
+        // Scan only recent blocks for newcomers (seed covers history), or
+        // resume from the cache point when it is newer than the window.
+        let from = latest > 400000n ? latest - 400000n : net.deployBlock;
+        if (from < net.deployBlock) from = net.deployBlock;
+        try {
+          const c = JSON.parse(localStorage.getItem(cacheKey) || "null") as { to: string; users: string[] } | null;
+          if (c) {
+            for (const u of c.users) if (!seen.has(u.toLowerCase())) { seen.add(u.toLowerCase()); users.push(u); }
+            if (BigInt(c.to) >= from && BigInt(c.to) < latest) from = BigInt(c.to) + 1n;
+          }
+        } catch { /* fresh scan */ }
+        // Chunked parallel scan; a chunk that errors (range cap / rate
+        // limit) is split in half and retried. Scan failure must never
+        // blank the board — seed/cache rows still render.
+        const fetchChunk = async (a: bigint, b: bigint): Promise<void> => {
           if (cancelled || a > b) return;
           try {
             const logs = await client.getLogs({ address: net.registry!, event: POLICY_SET_EVENT, fromBlock: a, toBlock: b });
@@ -258,17 +285,30 @@ function BoardPage(props: { net: (typeof NETWORKS)[NetworkKey] }) {
               const u = (l.args as { user?: string }).user;
               if (u && !seen.has(u.toLowerCase())) { seen.add(u.toLowerCase()); users.push(u); }
             }
-            setScanNote(`Memindai event pendaftaran… blok ${b.toString()} / ${latest.toString()}`);
           } catch (e) {
-            if (a === b) throw e;
+            if (b - a < 1000n) throw e;
             const mid = (a + b) / 2n;
-            await fetchLogs(a, mid);
-            await fetchLogs(mid + 1n, b);
+            await fetchChunk(a, mid);
+            await fetchChunk(mid + 1n, b);
           }
         };
-        await fetchLogs(from, latest);
-        if (cancelled) return;
-        try { sessionStorage.setItem(cacheKey, JSON.stringify({ to: latest.toString(), users })); } catch { /* ignore */ }
+        try {
+          const CHUNK = 5000n;
+          const chunks: Array<[bigint, bigint]> = [];
+          for (let a = from; a <= latest; a += CHUNK) chunks.push([a, a + CHUNK - 1n > latest ? latest : a + CHUNK - 1n]);
+          let doneChunks = 0;
+          for (let i = 0; i < chunks.length; i += 4) {
+            if (cancelled) return;
+            await Promise.all(chunks.slice(i, i + 4).map(([a, b]) => fetchChunk(a, b)));
+            doneChunks += Math.min(4, chunks.length - i);
+            setScanNote(`Memindai event pendaftaran… ${doneChunks} / ${chunks.length} bagian`);
+          }
+          if (cancelled) return;
+          // Never cache an empty result — it would poison later visits.
+          if (users.length > 0) {
+            try { localStorage.setItem(cacheKey, JSON.stringify({ to: latest.toString(), users })); } catch { /* ignore */ }
+          }
+        } catch { /* scan failed; render seed/cache rows anyway */ }
         const details = await Promise.all(
           users.slice(-200).map(async (u) => {
             const user = u as `0x${string}`;
@@ -306,8 +346,8 @@ function BoardPage(props: { net: (typeof NETWORKS)[NetworkKey] }) {
       {net.key === "mainnet" && rows && (
         <div className="card">
           <div className="row" style={{ justifyContent: "space-between" }}>
-            <strong>Menuju syarat Innovation Award: {count} / 30 Agent ID berinteraksi</strong>
-            <span className="muted small">deadline 9 Des 2026, 15:00 WIB</span>
+            <strong>Agent ID terdaftar di mainnet: {count} / 30</strong>
+            <span className="muted small">periode submit hackathon selesai 9 Des 2026 — papan tetap live</span>
           </div>
           <div className="progress"><div style={{ width: `${Math.min(100, (count / 30) * 100)}%` }} /></div>
         </div>
@@ -768,7 +808,9 @@ type Page = "home" | "dashboard" | "board" | "developers";
 
 export default function App() {
   const [page, setPage] = useState<Page>("home");
-  const [networkKey, setNetworkKey] = useState<NetworkKey>("testnet");
+  // Default to mainnet: the submitted product lives there, and judges/public
+  // reviewers landing on the site should see the real board, not the mock.
+  const [networkKey, setNetworkKey] = useState<NetworkKey>("mainnet");
   const net = NETWORKS[networkKey];
   const { address, isConnected } = useAccount();
   const { disconnect } = useDisconnect();
